@@ -37,7 +37,7 @@ def setup(
     in_chans: int = 3,
     weights: str | None = None,
     checkpoint_key: str = "teacher",
-    device: int | None = None,
+    device: int | str | None = None,
     expected_tile_size: int = 16,
 ) -> tuple[Callable, dict]:
     """Build a scDINO ViT and (optionally) load a checkpoint.
@@ -55,26 +55,33 @@ def setup(
         useful for smoke tests.
     checkpoint_key : str
         Key inside the checkpoint dict to load (e.g. ``teacher`` or ``student``).
-    device : int | None
-        CUDA device index. None → cuda:0 if available, else cpu.
+    device : int | str | None
+        CUDA device index or torch device string. None selects cuda:0 when
+        available and otherwise CPU.
     """
     if device is None:
-        device = 0
-    if torch.cuda.is_available():
-        torch_device = torch.device(int(device))
+        torch_device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    elif isinstance(device, int):
+        torch_device = torch.device(f"cuda:{device}")
     else:
-        torch_device = torch.device("cpu")
+        torch_device = torch.device(device)
+    if torch_device.type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError(
+            f"CUDA device {torch_device} was requested but CUDA is unavailable"
+        )
 
     if arch not in vits.__dict__:
         raise ValueError(
             f"Unknown arch {arch!r}; available: vit_tiny, vit_small, vit_base"
         )
-    model = vits.__dict__[arch](
-        patch_size=patch_size, num_classes=0, in_chans=in_chans
-    )
+    model = vits.__dict__[arch](patch_size=patch_size, num_classes=0, in_chans=in_chans)
 
-    if weights is not None and os.path.exists(weights):
-        state_dict = torch.load(weights, map_location="cpu")
+    if weights is not None:
+        if not os.path.exists(weights):
+            raise FileNotFoundError(f"Checkpoint does not exist: {weights}")
+        # Full scDINO checkpoints contain training metadata that is not
+        # accepted by PyTorch's restricted weights-only unpickler.
+        state_dict = torch.load(weights, map_location="cpu", weights_only=False)
         if isinstance(state_dict, dict) and checkpoint_key in state_dict:
             state_dict = state_dict[checkpoint_key]
         # Strip common DINO prefixes.
@@ -115,9 +122,7 @@ def process(
 ) -> numpy.ndarray:
     """Forward an NCZYX numpy array through the scDINO ViT, returning CLS features."""
     if pixels.ndim != 5:
-        raise ValueError(
-            f"Expected NCZYX (5D) array, got shape {pixels.shape}"
-        )
+        raise ValueError(f"Expected NCZYX (5D) array, got shape {pixels.shape}")
     _, _, _, *input_yx = pixels.shape
     validate_input_shape(input_yx, expected_tile_size)
 

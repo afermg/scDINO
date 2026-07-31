@@ -8,73 +8,66 @@
     nahual-flake.inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs =
-    {
-      self,
-      nixpkgs,
-      flake-utils,
-      systems,
-      ...
-    }@inputs:
+  outputs = {
+    self,
+    nixpkgs,
+    flake-utils,
+    ...
+  } @ inputs:
     flake-utils.lib.eachDefaultSystem (
-      system:
-      let
+      system: let
         pkgs = import nixpkgs {
-          system = system;
+          inherit system;
           config = {
             allowUnfree = true;
             cudaSupport = true;
           };
         };
-      in
-      with pkgs;
-      rec {
-        apps.default =
-          let
-            python_with_pkgs = python3.withPackages (pp: [
-              (inputs.nahual-flake.packages.${system}.nahual)
-              pp.torch
-              pp.torchvision
-              pp.numpy
-              pp.pillow
-            ]);
-            runServer = pkgs.writeScriptBin "runserver.sh" ''
-              #!${pkgs.bash}/bin/bash
-              ${python_with_pkgs}/bin/python ${self}/server.py ''${@:-"ipc:///tmp/scdino.ipc"}
-            '';
-          in
-          {
-            type = "app";
-            program = "${runServer}/bin/runserver.sh";
-          };
-
-        devShells = {
-          default =
-            let
-              # `timm` is only referenced by a docstring in
-              # `pyscripts/vision_transformer.py`; skip it to avoid the lengthy
-              # timm test suite when entering the dev shell on nixos-unstable.
-              python_with_pkgs = python3.withPackages (pp: [
-                (inputs.nahual-flake.packages.${system}.nahual)
-                pp.torch
-                pp.torchvision
-                pp.tifffile
-                pp.scikit-image
-                pp.scikit-learn
-                pp.numpy
-                pp.pyyaml
-              ]);
-            in
-            mkShell {
-              packages = [
-                python_with_pkgs
-                pkgs.cudaPackages.cudatoolkit
-              ];
-              shellHook = ''
-                export PYTHONPATH=${python_with_pkgs}/${python_with_pkgs.sitePackages}:$PYTHONPATH
-              '';
-            };
+        python_with_pkgs = pkgs.python3.withPackages (pp: [
+          inputs.nahual-flake.packages.${system}.nahual
+          pp.torch
+          pp.torchvision
+          pp.numpy
+          pp.pillow
+        ]);
+        runServer = pkgs.writeScriptBin "nahual-scdino" ''
+          #!${pkgs.bash}/bin/bash
+          exec ${python_with_pkgs}/bin/python ${self}/server.py \
+            "''${1:-tcp://0.0.0.0:5555}"
+        '';
+        scdinoApp = {
+          type = "app";
+          program = "${runServer}/bin/nahual-scdino";
         };
-      }
+      in
+        with pkgs; rec {
+          packages = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            oci-image = import ./nix/oci-image.nix {
+              inherit pkgs;
+              name = "scdino";
+              title = "Nahual scDINO";
+              description = "scDINO vision transformer inference served through Nahual";
+              source = "https://github.com/afermg/scDINO";
+              revision = self.rev or self.dirtyRev or "unknown";
+              server = runServer;
+              entrypoint = scdinoApp.program;
+            };
+          };
+          inherit python_with_pkgs;
+          scripts.runServer = runServer;
+          apps = rec {
+            scdino = scdinoApp;
+            default = scdino;
+          };
+          devShells.default = mkShell {
+            packages = [
+              python_with_pkgs
+              pkgs.cudaPackages.cudatoolkit
+            ];
+            shellHook = ''
+              export PYTHONPATH=${python_with_pkgs}/${python_with_pkgs.sitePackages}:$PYTHONPATH
+            '';
+          };
+        }
     );
 }
